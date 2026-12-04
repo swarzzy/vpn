@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Facts and hard preconditions of the VPS, as root, before anything is built. Only refreshes apt lists, installs
-# curl + ca-certificates and writes /etc/apt/apt.conf.d/80-lock-timeout. Usage: bash pre-server.sh <SERVER_IP>        (exit status 1 = a precondition failed)
+# curl + ca-certificates and writes /etc/apt/apt.conf.d/80-lock-timeout. Usage: bash pre-server.sh <SERVER_IP> [<AWG_PORT, default 443>]        (exit status 1 = a precondition failed)
 set -u
 export DEBIAN_FRONTEND=noninteractive
-IP=${1:?SERVER_IP}
+IP=${1:?SERVER_IP}; AWG_PORT=${2:-443}
 fail=0
 ok()   { echo "OK    $*"; }
 bad()  { echo "FAIL  $*"; fail=1; }
@@ -25,7 +25,7 @@ ram=$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo); cpu=$(nproc); disk
 [ "$disk" -ge 5 ] && ok "free disk ${disk} GB" || bad "free disk ${disk} GB (5 GB minimum)"
 ip route | grep -qE '^10\.89\.37\.' && bad "10.89.37.0/24 is already routed here (tunnel subnet clash)" || ok "tunnel subnet 10.89.37.0/24 is free"
 for p in 80 443; do ss -tlnH | awk '{print $4}' | grep -Eq "(^|:)$p\$" && bad "TCP $p is already in use" || ok "TCP $p is free"; done
-ss -ulnH | awk '{print $4}' | grep -Eq '(^|:)443$' && bad "UDP 443 is already in use" || ok "UDP 443 is free"
+ss -ulnH | awk '{print $4}' | grep -Eq "(^|:)$AWG_PORT\$" && bad "UDP $AWG_PORT (AmneziaWG) is already in use" || ok "UDP $AWG_PORT (AmneziaWG) is free"
 { command -v nginx || command -v docker || [ -e /usr/local/x-ui ]; } >/dev/null 2>&1 && bad "the VPS is not empty (nginx, docker or x-ui present)" || ok "no nginx, docker or x-ui"
 [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && ok "clock synchronized" || warn "clock not synchronized (Reality needs a correct clock)"
 ip -6 addr show scope global | grep -q inet6 && echo "INFO  global IPv6 address present (stays unused by the tunnel)" || echo "INFO  no global IPv6"

@@ -5,6 +5,7 @@
 set -u
 SSH_PORT="${1:?usage: $0 <SSH_PORT> <SERVER_IP> [final]}"; SERVER_IP="${2:?SERVER_IP}"; FINAL="${3:-}"
 EXTRA="80 443"
+AWG_PORT=443; [ -r /etc/awg/awg.env ] && AWG_PORT=$(awk -F= '$1 == "AWG_PORT" {print $2}' /etc/awg/awg.env)
 fail=0
 ok()   { printf 'PASS  %s\n' "$1"; }
 bad()  { printf 'FAIL  %s\n' "$1"; fail=1; }
@@ -31,7 +32,7 @@ unexpected=""
 for p in $listen; do case " $SSH_PORT $EXTRA " in *" $p "*) ;; *) unexpected="$unexpected $p";; esac; done
 [ -z "$unexpected" ] && ok "only expected TCP ports listen on non-loopback addresses ($(echo $listen))" || bad "unexpected listening TCP ports:$unexpected"
 udp="$(ss -ulnpH | awk '$4 !~ /^(127\.|\[::1\])/ && $0 !~ /xray/ {n=split($4,a,":"); if (a[n] != 68 && a[n] != 546) print a[n]}' | sort -un | tr '\n' ' ')"
-[ "${udp% }" = 443 ] && ok "the only UDP listener is 443 (the tunnel; xray's unconnected outbound sockets and the DHCP client are ignored)" || bad "UDP listeners: '${udp% }' (expected 443)"
+[ "${udp% }" = "$AWG_PORT" ] && ok "the only UDP listener is $AWG_PORT (the tunnel; xray's unconnected outbound sockets and the DHCP client are ignored)" || bad "UDP listeners: '${udp% }' (expected $AWG_PORT)"
 
 echo "== ufw"
 u="$(ufw status verbose 2>&1)"
@@ -40,7 +41,7 @@ printf '%s\n' "$u" | grep -q 'deny (incoming)' && ok "ufw default deny incoming"
 printf '%s\n' "$u" | grep -Eq "^$SSH_PORT/tcp +ALLOW IN" && ok "ufw allows $SSH_PORT/tcp" || bad "ufw rule for $SSH_PORT/tcp missing"
 for p in $EXTRA; do printf '%s\n' "$u" | grep -Eq "^$p/tcp +ALLOW IN" && ok "ufw allows $p/tcp" || bad "ufw rule for $p/tcp missing"; done
 printf '%s\n' "$u" | grep -Eq '^22/tcp' && bad "ufw still has a rule for 22/tcp" || ok "no ufw rule for 22/tcp"
-printf '%s\n' "$u" | grep -Eq "^$SERVER_IP 443/udp +ALLOW IN" && ok "ufw allows 443/udp to $SERVER_IP (IPv4 only)" || bad "ufw rule for 443/udp missing"
+printf '%s\n' "$u" | grep -Eq "^$SERVER_IP $AWG_PORT/udp +ALLOW IN" && ok "ufw allows $AWG_PORT/udp to $SERVER_IP (IPv4 only)" || bad "ufw rule for $AWG_PORT/udp missing"
 printf '%s\n' "$u" | grep -Eq 'ALLOW FWD +10\.89\.37\.0/24 on awg0' && ok "ufw forwards the tunnel subnet" || bad "ufw route rule for the tunnel missing"
 printf '%s\n' "$u" | grep -E 'ALLOW FWD' | grep -q '(v6)' && bad "ufw has an IPv6 forward rule" || ok "no IPv6 forward rule"
 n=$(ufw status | grep -c ALLOW)
@@ -146,7 +147,7 @@ if [ ! -r /etc/awg/awg.env ]; then bad "/etc/awg/awg.env missing: AmneziaWG not 
 UNIT="awg-quick@$AWG_IF"
 check "$UNIT enabled at boot" systemctl is-enabled --quiet "$UNIT"
 check "$UNIT active" systemctl is-active --quiet "$UNIT"
-[ "$(awg show "$AWG_IF" listen-port 2>/dev/null)" = "$AWG_PORT" ] && [ "$AWG_PORT" = 443 ] && ok "the tunnel listens on UDP/443" || bad "tunnel listen port is not 443"
+[ "$(awg show "$AWG_IF" listen-port 2>/dev/null)" = "$AWG_PORT" ] && ok "the tunnel listens on UDP/$AWG_PORT" || bad "tunnel listen port is not $AWG_PORT"
 [ "$(awg show "$AWG_IF" peers 2>/dev/null | wc -l)" = 1 ] && ok "exactly one peer (the shared client)" || bad "peer count is not 1 (a self-test peer left behind?)"
 modinfo -F version amneziawg 2>/dev/null | grep -q '^3\.1\.' && ok "kernel module is AmneziaWG 3.1 ($(modinfo -F version amneziawg))" || bad "kernel module is not 3.1"
 awg --version 2>&1 | grep -q 'v3\.1\.' && ok "tools are AmneziaWG 3.1" || bad "tools are not 3.1"

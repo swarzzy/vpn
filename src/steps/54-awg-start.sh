@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # As root through sudo. Usage: bash 54-awg-start.sh
-# Starts the tunnel and enables it at boot. From here UDP/443 answers valid peers. Prints no key and no obfuscation parameter.
+# Starts the tunnel and enables it at boot. From here UDP/<AWG_PORT> answers valid peers. Prints no key and no obfuscation parameter.
 set -u
 . /etc/awg/awg.env
 U="awg-quick@$AWG_IF"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# As root through sudo. Usage: bash 51-awg-genconf.sh <SERVER_IP> [<AWG_PORT, default 443>]
+# As root through sudo. Usage: bash 51-awg-genconf.sh <SERVER_IP> [<AWG_PORT, default 443>]   (vpn-setup passes the configured port)
 # Keys, random AmneziaWG 3.1 obfuscation parameters, the server config and ONE shared client config. Opens no port, starts
 # nothing, prints no secret (keys and parameters go to files, mode 600). Before anything is written, the parameters are applied to a
 # throwaway interface and read back, so a rejected or silently ignored key stops the run. Refuses to overwrite an existing server

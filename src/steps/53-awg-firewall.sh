@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # As root through sudo. Usage: bash 53-awg-firewall.sh <SERVER_IP>
-# IPv4 forwarding and the two ufw rules for the tunnel (UDP/443 to <SERVER_IP>, IPv4 only; the route rule limited to the tunnel
+# IPv4 forwarding and the two ufw rules for the tunnel (UDP/<AWG_PORT> to <SERVER_IP>, IPv4 only; the route rule limited to the tunnel
 # subnet, else ufw also adds an IPv6 forward rule). Only ADDS allow rules. Reads names and port from /etc/awg/awg.env.
 set -eu
 SERVER_IP=${1:?usage: bash 53-awg-firewall.sh <SERVER_IP>}
