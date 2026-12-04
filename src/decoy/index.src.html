@@ -1,0 +1,289 @@
+<!doctype html>
+<!--
+  Ente Photos sign-in screen, ported to static HTML/CSS from the Ente web sources
+  (github.com/ente-io/ente: web/packages/accounts/components/auth/*, web/apps/photos/src/components/PhotosAuthShell.tsx,
+  web/packages/base/components/ente-wordmark.ts, web/apps/photos/public/images/*).
+  Copyright (C) Ente Technologies, Inc. Licensed under the GNU Affero General Public License v3; see /LICENSE.txt.
+  Modified: React/MUI components rewritten as plain HTML/CSS/JS; the login flow talks to a local mock that never
+  receives the password and always answers "incorrect password".
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Ente Photos</title>
+<link rel="icon" href="/images/favicon.png" type="image/png">
+<style>
+@font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/fonts/inter-latin-wght-normal.woff2) format("woff2-variations"); }
+@font-face { font-family: "Outfit Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url(/fonts/outfit-latin-wght-normal.woff2) format("woff2-variations"); }
+:root {
+  color-scheme: light;
+  --auth-ui-content-background: #fff; --auth-ui-primary: #08c225; --auth-ui-primary-hover: #069d1e; --auth-ui-primary-active: #057c18;
+  --auth-ui-focus: #08c225; --auth-ui-link: #08c225; --auth-ui-warning: #f63a3a;
+  --auth-ui-text: #000; --auth-ui-text-muted: #666; --auth-ui-text-faint: #969696; --auth-ui-text-disabled: #d6d6d6;
+  --auth-ui-field: #fff; --auth-ui-fill-hover: #dedede; --auth-ui-fill-active: #d2d2d2; --auth-ui-stroke: #e0e0e0;
+  --auth-ui-button-primary-stroke: rgba(255,255,255,.14); --auth-ui-button-primary-stroke-hover: rgba(255,255,255,.32); --auth-ui-button-primary-stroke-active: rgba(255,255,255,.2);
+  --page-bg: #f4f4f4; --card-bg: #fff; --curves-opacity: .3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --auth-ui-content-background: #252525; --auth-ui-text: #fff; --auth-ui-text-muted: #999; --auth-ui-text-disabled: #4d4d4d;
+    --auth-ui-field: #1a1a1a; --auth-ui-fill-hover: #1a1a1a; --auth-ui-fill-active: #292929; --auth-ui-stroke: #3e3e3e;
+    --page-bg: #0a0a0a; --card-bg: #252525; --curves-opacity: .02;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font-family: "Inter Variable", sans-serif; font-weight: 500; -webkit-font-smoothing: antialiased; background: var(--page-bg); color: var(--auth-ui-text); }
+@keyframes shellReveal { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@keyframes copyReveal { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes illoReveal { from { opacity: 0; transform: translateY(18px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+main { width: 100%; height: 100svh; min-height: 100svh; display: flex; position: relative; overflow: hidden; background: var(--page-bg); }
+.curves { display: none; }
+.card { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; background: var(--card-bg); animation: shellReveal 620ms cubic-bezier(.22,1,.36,1) both; }
+
+.brand { position: relative; overflow: hidden; color: #fff; background: var(--auth-ui-primary); display: flex; flex-direction: column; justify-content: space-between;
+  flex: 0 0 196px; padding: 18px 16px 40px; }
+@supports (color: color(display-p3 1 1 1)) { .brand { background: color(display-p3 .03137 .76078 .1451); } }
+.brand::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: url(/images/auth-onboarding-doodle.svg) no-repeat -90px top / 670px auto; opacity: .05;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 30%, #000 85%); mask-image: linear-gradient(to bottom, transparent 30%, #000 85%); }
+.wordmark { width: 64px; height: 20px; margin: 8px 0 0 8px; line-height: 0; position: relative; z-index: 1; flex-shrink: 0; }
+.wordmark svg { width: 100%; height: 100%; }
+.copy { margin-left: 8px; position: relative; z-index: 1; }
+.copy h1 { margin: 0; max-width: 188px; font-family: "Outfit Variable", sans-serif; font-size: 26px; line-height: 34px; font-weight: 600; letter-spacing: -.02em; text-wrap: pretty; animation: copyReveal 520ms cubic-bezier(.22,1,.36,1) 80ms both; }
+.copy p { display: none; margin: 10px 0 0; font-size: 17px; line-height: 24px; color: rgba(255,255,255,.88); animation: copyReveal 520ms cubic-bezier(.22,1,.36,1) 170ms both; }
+.copy ul { display: none; margin: 24px 0 0; padding: 0; flex-direction: column; gap: 12px; list-style: none; }
+.copy li { display: flex; align-items: center; gap: 12px; font-size: 17px; line-height: 24px; animation: copyReveal 520ms cubic-bezier(.22,1,.36,1) both; }
+.copy li:nth-of-type(1) { animation-delay: 280ms; } .copy li:nth-of-type(2) { animation-delay: 350ms; } .copy li:nth-of-type(3) { animation-delay: 420ms; }
+.tick { width: 24px; height: 24px; flex: 0 0 24px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: rgba(255,255,255,.14); }
+.illo { position: absolute; right: -4px; bottom: 38px; width: 175px; height: 127px; overflow: hidden; z-index: 0; animation: illoReveal 500ms cubic-bezier(.22,1,.36,1) 130ms both; }
+.illo img { display: block; width: 473.694px; height: 370px; transform-origin: top left; transform: scale(.37); }
+
+.sheet { flex: 1; min-height: 0; margin-top: -28px; padding: 40px 24px 24px; display: flex; flex-direction: column; gap: 24px; position: relative; z-index: 1; overflow-y: auto; border-radius: 24px 24px 0 0; background: var(--auth-ui-content-background); }
+.handle { display: none; width: 36px; height: 4px; flex-shrink: 0; align-self: center; border-radius: 999px; background: var(--auth-ui-fill-active); }
+.column { width: 100%; min-height: min-content; display: flex; flex-direction: column; gap: 24px; flex-grow: 1; }
+
+.screen { display: contents; }
+.screen[hidden] { display: none; }
+.hdr { display: flex; flex-direction: column; gap: 8px; }
+.hdr h2 { margin: 0; font-family: "Outfit Variable", sans-serif; font-size: 26px; line-height: 34px; font-weight: 600; text-wrap: pretty; color: var(--auth-ui-text); }
+.hdr p { margin: 0; font-size: 13px; line-height: 20px; color: var(--auth-ui-text-muted); text-wrap: pretty; }
+.hdr strong { color: var(--auth-ui-text); word-break: break-word; }
+form { width: 100%; min-height: min-content; display: flex; flex-direction: column; gap: 24px; flex: 1; }
+.fields { width: 100%; display: flex; flex-direction: column; gap: 16px; }
+.field { width: 100%; display: flex; flex-direction: column; gap: 9px; }
+.field label { font-size: 12px; line-height: 16px; color: var(--auth-ui-text-muted); transition: color 100ms ease-in; }
+.field:focus-within label { color: var(--auth-ui-text); }
+.box { width: 100%; height: 52px; padding: 0 16px; border-radius: 16px; display: flex; align-items: center; gap: 8px; background: var(--auth-ui-field); box-shadow: inset 0 0 0 1px var(--auth-ui-stroke); }
+.box:focus-within { box-shadow: inset 0 0 0 1px var(--auth-ui-primary); }
+.field.error .box, .field.error .box:focus-within { box-shadow: inset 0 0 0 1px var(--auth-ui-warning); }
+.box.disabled { background: var(--auth-ui-fill-hover); box-shadow: none; }
+.box input { width: 100%; min-width: 0; flex: 1; padding: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--auth-ui-text); }
+.box input::placeholder { color: var(--auth-ui-text-faint); opacity: 1; }
+.box input:disabled { color: var(--auth-ui-text-disabled); -webkit-text-fill-color: var(--auth-ui-text-disabled); }
+.eye { width: 20px; height: 20px; flex: 0 0 20px; padding: 0; border: 0; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--auth-ui-text-faint); cursor: pointer; }
+.eye:focus-visible, .btn:focus-visible, .link:focus-visible { outline: 1px solid var(--auth-ui-focus); outline-offset: 2px; }
+.msg { font-size: 12px; line-height: 16px; display: inline-grid; grid-template-rows: 0fr; margin-top: -9px; opacity: 0; transform: translateY(-4px); visibility: hidden; overflow: hidden; color: var(--auth-ui-warning);
+  transition: grid-template-rows 360ms cubic-bezier(.22,1,.36,1), margin-top 360ms cubic-bezier(.22,1,.36,1), opacity 360ms cubic-bezier(.22,1,.36,1), transform 360ms cubic-bezier(.22,1,.36,1), visibility 0s linear 360ms; }
+.msg > span { min-height: 0; display: inline-flex; align-items: center; gap: 4px; }
+.field.error .msg { grid-template-rows: 1fr; margin-top: 0; opacity: 1; transform: none; visibility: visible; transition-delay: 40ms, 40ms, 40ms, 40ms, 0s; }
+.footer { width: 100%; display: flex; flex-direction: column; gap: 16px; margin-top: auto; }
+.btn { width: 100%; height: 52px; padding: 14px 24px; border: 0; border-radius: 20px; display: inline-flex; align-items: center; justify-content: center; position: relative; font: inherit; font-size: 14px; line-height: 20px; font-weight: 500;
+  color: #fff; background: var(--auth-ui-primary); box-shadow: inset 0 0 0 1px var(--auth-ui-button-primary-stroke); cursor: pointer;
+  transition: background-color 160ms ease, box-shadow 160ms ease, transform 180ms cubic-bezier(.22,1,.36,1); }
+.btn:hover:not(:disabled) { background: var(--auth-ui-primary-hover); box-shadow: inset 0 0 0 1px var(--auth-ui-button-primary-stroke-hover); transform: translateY(-2px); }
+.btn:active:not(:disabled) { background: var(--auth-ui-primary-active); box-shadow: inset 0 0 0 1px var(--auth-ui-button-primary-stroke-active); transform: scale(.985); }
+.btn.loading { cursor: default; }
+.btn.loading .label { opacity: 0; }
+.btn .spin { display: none; position: absolute; width: 20px; height: 20px; border: 2.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+.btn.loading .spin { display: block; }
+.actions { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.prompt { display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; line-height: 20px; color: var(--auth-ui-text-muted); }
+.link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; font: inherit; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--auth-ui-link); text-decoration: none; cursor: pointer; }
+.link.regular { font-weight: 500; }
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.links { display: flex; justify-content: space-between; gap: 16px; }
+.host { min-height: 16px; font-size: 12px; line-height: 16px; color: var(--auth-ui-text-faint); text-align: center; }
+
+@media (min-width: 640px) {
+  main { padding: 40px; }
+  .curves { display: block; position: absolute; inset: 0; background: url(/images/auth-frame-curves.svg) no-repeat center / cover; opacity: var(--curves-opacity); pointer-events: none; }
+  .card { border-radius: 24px; }
+  .brand { flex: 0 0 auto; min-height: 268px; row-gap: 24px; padding: 40px 40px 60px; }
+  .brand::before { background-position: center top; background-size: cover; }
+  .wordmark { width: 77px; height: 24px; margin: 0; }
+  .copy { margin-left: 0; max-width: calc(100% - 245px); }
+  .copy h1 { max-width: 380px; font-size: 34px; line-height: 42px; }
+  .copy p { display: block; }
+  .illo { right: 28px; bottom: 44px; width: 237px; height: 172px; animation: none; }
+  .illo img { transform: scale(.5); }
+  .sheet { margin-top: -32px; padding: 16px 48px 48px; }
+  .handle { display: block; }
+  .column { width: 440px; max-width: 100%; margin-block: auto; align-self: center; flex-grow: 0; }
+  .hdr h2 { font-size: 30px; line-height: 38px; }
+  .hdr p { font-size: 16px; line-height: 24px; }
+  form { flex: initial; }
+  .footer { margin-top: 0; }
+}
+@media (min-width: 1024px) {
+  main { padding: 0; align-items: center; justify-content: center; }
+  .card { width: 1032px; height: min(780px, 100%); flex-direction: row; }
+  .brand { flex: 0 0 440px; height: 100%; min-height: 0; justify-content: flex-start; padding: 44px; row-gap: 0; }
+  .wordmark { width: 83px; height: 26px; }
+  .copy { margin-top: 32px; max-width: none; }
+  .copy h1 { max-width: 300px; font-size: 42px; line-height: 50px; }
+  .copy p { margin-top: 16px; font-size: 20px; line-height: 28px; }
+  .copy ul { display: flex; }
+  .illo { position: relative; right: auto; bottom: auto; margin-top: auto; align-self: center; width: 313px; height: 219px; animation: illoReveal 500ms cubic-bezier(.22,1,.36,1) 840ms both; }
+  .illo img { transform: scale(.66); }
+  .sheet { width: 592px; margin-top: 0; padding: 48px 96px; align-items: center; justify-content: center; border-radius: 0; }
+  .handle { display: none; }
+  .column { width: 400px; }
+}
+@media (min-width: 1600px) {
+  .card { width: 1240px; height: min(900px, 100%); }
+  .brand { flex-basis: 496px; }
+  .illo { width: 355px; height: 249px; }
+  .illo img { transform: scale(.75); }
+  .sheet { width: 744px; padding: 56px 172px; }
+  .column { gap: 28px; }
+  .hdr h2 { font-size: 32px; line-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="curves"></div>
+  <div class="card">
+    <div class="brand">
+      <div class="wordmark"><svg viewBox="0 0 844 264" xmlns="http://www.w3.org/2000/svg" aria-label="ente">@WORDMARK@</svg></div>
+      <div class="copy">
+        <h1>Safe home for your photos</h1>
+        <p>End-to-end encrypted. Cross-platform. Open-source.</p>
+        <ul>
+          <li><span class="tick"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 14l3.5 3.5L19 6.5"/></svg></span><span>10 GB free forever</span></li>
+          <li><span class="tick"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 14l3.5 3.5L19 6.5"/></svg></span><span>No ads, no spying</span></li>
+          <li><span class="tick"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 14l3.5 3.5L19 6.5"/></svg></span><span>Independently audited</span></li>
+        </ul>
+      </div>
+      <div class="illo"><img src="/images/auth-ducky.svg" alt=""></div>
+    </div>
+    <section class="sheet">
+      <div class="handle"></div>
+      <div class="column">
+
+        <div class="screen" id="s-login">
+          <div class="hdr"><h2>Welcome back</h2><p>Enter your details to continue.</p></div>
+          <form id="f-login" novalidate>
+            <div class="fields">
+              <div class="field" id="fl-email">
+                <label for="email">Email address</label>
+                <div class="box"><input id="email" name="email" type="email" autocomplete="username" placeholder="name@example.com" autofocus aria-describedby="email-msg"></div>
+                <span class="msg" id="email-msg" role="alert"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01" stroke-linecap="round"/></svg><span class="t"></span></span></span>
+              </div>
+            </div>
+            <div class="footer">
+              <button class="btn" type="submit"><span class="label">Login</span><span class="spin"></span></button>
+              <div class="actions">
+                <div class="prompt"><span>Don't have an account?</span><button class="link regular" type="button" id="b-signup">Signup</button></div>
+                <div class="host"></div>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="screen" id="s-pass" hidden>
+          <div class="hdr"><h2>Enter your password</h2><p>Signing in as <strong id="who"></strong></p></div>
+          <form id="f-pass" novalidate>
+            <input type="email" name="email" autocomplete="username" id="email2" readonly tabindex="-1" style="display:none">
+            <div class="fields">
+              <div class="field" id="fl-pass">
+                <label for="password">Password</label>
+                <div class="box"><input id="password" name="password" type="password" autocomplete="current-password" aria-describedby="pass-msg">
+                  <button class="eye" type="button" id="b-eye" aria-label="Show or hide password" aria-controls="password" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21.5 11.1c.3.5.5.7.5.9s-.2.4-.5.9C20 15.1 16.4 19 12 19s-8-3.9-9.5-6.1c-.3-.5-.5-.7-.5-.9s.2-.4.5-.9C4 8.9 7.6 5 12 5s8 3.9 9.5 6.1z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                </div>
+                <span class="msg" id="pass-msg" role="alert"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01" stroke-linecap="round"/></svg><span class="t"></span></span></span>
+              </div>
+            </div>
+            <div class="footer">
+              <button class="btn" type="submit"><span class="label">Sign in</span><span class="spin"></span></button>
+            </div>
+          </form>
+          <div class="footer">
+            <div class="links"><button class="link" type="button" id="b-forgot">Forgot password</button><button class="link" type="button" id="b-change">Change email</button></div>
+            <div class="host"></div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+(function () {
+  "use strict";
+  // The password never leaves this page: like Ente's SRP login, only random proof values are sent, and the mock
+  // server answers every attempt with "incorrect password".
+  var $ = function (id) { return document.getElementById(id); };
+  var API = "/api";
+  var email = "";
+  function setErr(field, text) {
+    var f = $(field); f.classList.toggle("error", !!text);
+    f.querySelector(".msg .t").textContent = text || "";
+  }
+  function busy(form, on) {
+    var b = form.querySelector(".btn"); b.classList.toggle("loading", on); b.disabled = on;
+    form.querySelectorAll("input").forEach(function (i) { i.disabled = on; i.parentNode.classList.toggle("disabled", on); });
+  }
+  function rnd(n) { var a = new Uint8Array(n); crypto.getRandomValues(a); return btoa(String.fromCharCode.apply(null, a)); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function show(screen) {
+    $("s-login").hidden = screen !== "login"; $("s-pass").hidden = screen !== "pass";
+    history.replaceState(null, "", screen === "pass" ? "/credentials" : "/");
+    (screen === "pass" ? $("password") : $("email")).focus();
+  }
+  $("f-login").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var v = $("email").value.trim(), form = this;
+    if (!v) return setErr("fl-email", "Required");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return setErr("fl-email", "Enter a valid email");
+    setErr("fl-email", ""); busy(form, true);
+    fetch(API + "/users/srp/attributes?email=" + encodeURIComponent(v), { headers: { "X-Client-Package": "io.ente.photos.web" } })
+      .then(function (r) { if (!r.ok) throw r; return r.json(); })
+      .then(function () { email = v; $("who").textContent = v; $("email2").value = v; $("password").value = ""; setErr("fl-pass", ""); show("pass"); })
+      .catch(function () { setErr("fl-email", "Something went wrong, please try again"); })
+      .finally(function () { busy(form, false); });
+  });
+  $("f-pass").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var form = this, started = Date.now();
+    if (!$("password").value) return setErr("fl-pass", "Required");
+    setErr("fl-pass", ""); busy(form, true);
+    var h = { "Content-Type": "application/json", "X-Client-Package": "io.ente.photos.web" };
+    fetch(API + "/users/srp/create-session", { method: "POST", headers: h, body: JSON.stringify({ srpUserID: "", srpA: rnd(512) }) })
+      .then(function (r) { return r.json(); })
+      .then(function (s) { return fetch(API + "/users/srp/verify-session", { method: "POST", headers: h, body: JSON.stringify({ sessionID: s.sessionID || "", srpUserID: "", srpM1: rnd(32) }) }); })
+      .then(function (r) { return r.status === 401 ? "Incorrect password" : "Something went wrong, please try again"; },
+            function () { return "Something went wrong, please try again"; })
+      .then(function (msg) { return sleep(Math.max(0, 900 - (Date.now() - started))).then(function () { return msg; }); })
+      .then(function (msg) { busy(form, false); $("password").value = ""; setErr("fl-pass", msg); $("password").focus(); });
+  });
+  $("b-eye").addEventListener("mousedown", function (e) { e.preventDefault(); });
+  $("b-eye").addEventListener("click", function () {
+    var p = $("password"), on = p.type === "password"; p.type = on ? "text" : "password"; this.setAttribute("aria-pressed", String(on));
+  });
+  $("b-change").addEventListener("click", function () { show("login"); });
+  $("b-forgot").addEventListener("click", function () { setErr("fl-pass", "Please use the Ente app to recover your account"); });
+  $("b-signup").addEventListener("click", function () { setErr("fl-email", "Sign up is disabled on this server"); });
+  $("email").addEventListener("input", function () { setErr("fl-email", ""); });
+  $("password").addEventListener("input", function () { setErr("fl-pass", ""); });
+  if (location.pathname !== "/") history.replaceState(null, "", "/");
+})();
+</script>
+</body>
+</html>
