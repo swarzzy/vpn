@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # As root through sudo. Usage: bash 20-xui.sh <DOMAIN> <SSH_PORT>
-# 3x-ui v3.8.5 from the official release (three checksum sources), loopback-only panel and subscription server with random
-# ports and paths, the systemd service, and the subscription proxy block inside the decoy vhost. Secrets go to
+# 3x-ui v3.8.5 from the official release (sha256 pinned here, cross-checked with the release's own checksums), loopback-only
+# panel and subscription server with random ports and paths, the systemd service, and the subscription proxy block inside the decoy vhost. Secrets go to
 # /etc/x-ui/panel-credentials.env (root 600); nothing secret is printed.
 set -euo pipefail
 DOMAIN=${1:?DOMAIN}; SSH_PORT=${2:?SSH_PORT}
 VER=v3.8.5
+# Pinned: the release's own checksums (asset digest, .sha256 file) come from the same place as the tarball, so a tampered
+# release would pass them. Moving to another version: update VER and this value together, from a download you checked.
+PIN_SHA256=6a85c110a04a727613c933c54ae602b8d37dab8876c6e20a6d46623010dd9d3c
 GH_DIGEST=$(curl -fsS --retry 3 --connect-timeout 15 https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/$VER \
   | python3 -c 'import sys, json; d = json.load(sys.stdin); print([a["digest"] for a in d["assets"] if a["name"] == "x-ui-linux-amd64.tar.gz"][0].split(":", 1)[-1])') || GH_DIGEST=
-[ ${#GH_DIGEST} -eq 64 ] || { echo "ABORT: no sha256 digest from the GitHub API"; exit 1; }
+[ ${#GH_DIGEST} -eq 64 ] || { echo "note: no digest from the GitHub API (rate limit?): checking the pinned and the .sha256 values"; GH_DIGEST=; }
 BASE=https://github.com/MHSanaei/3x-ui/releases/download/$VER
 D=/root/xui-dl; rm -rf $D; install -d -m 700 $D; cd $D
 curl -fLsS --retry 3 --connect-timeout 15 -o x-ui.tgz $BASE/x-ui-linux-amd64.tar.gz
 curl -fLsS --retry 3 --connect-timeout 15 -o x-ui.tgz.sha256 $BASE/x-ui-linux-amd64.tar.gz.sha256
 file_sum=$(awk 'NR==1{print $1}' x-ui.tgz.sha256); actual=$(sha256sum x-ui.tgz | awk '{print $1}')
-[ "$actual" = "$file_sum" ] && [ "$actual" = "$GH_DIGEST" ] && echo CHECKSUMS MATCH || { echo CHECKSUM MISMATCH; exit 1; }
+[ "$actual" = "$PIN_SHA256" ] && [ "$actual" = "$file_sum" ] && [ "$actual" = "${GH_DIGEST:-$actual}" ] && echo CHECKSUMS MATCH || { echo CHECKSUM MISMATCH; exit 1; }
 [ "$(tar tzf x-ui.tgz | grep -cE '^/|(^|/)\.\./' || true)" = 0 ] || { echo "ABORT: the tarball has absolute or .. paths"; exit 1; }
 
 test ! -e /usr/local/x-ui || { echo "/usr/local/x-ui exists, stop"; exit 1; }

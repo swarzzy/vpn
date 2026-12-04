@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # vpn-setup: build a hardened VPN server on a fresh Debian 13 VPS in one run.
 #
-#   VLESS + Reality (3x-ui) behind a decoy website with a Let's Encrypt certificate, AmneziaWG 3.1 on UDP/443 as a second
+#   VLESS + Reality (3x-ui) behind a decoy website with a Let's Encrypt certificate, AmneziaWG 3.1 on a UDP port as a second
 #   entrance, Russian destinations blocked on both, SSH moved to a random port (key only, no root), fail2ban, automatic
 #   security updates, daily database backup, optional Telegram bot.
 #
@@ -16,7 +16,7 @@
 # Generated from src/ by build.sh. Edit src/, then rebuild.
 set -uo pipefail
 
-VPN_SETUP_VERSION="dev"
+VPN_SETUP_VERSION="2a3c68b"
 S=/root/vpn-setup                  # state: config, logs, step scripts, build-time secrets (root only)
 CONF="$S/config.env"
 DONE="$S/done"
@@ -43,13 +43,17 @@ Options for install (asked interactively when missing, unless --yes):
   --domain NAME             domain whose A record points (or will point) at this server
   --admin-user NAME         the sudo user that replaces root login (lowercase, 3-31 chars)
   --admin-password-file F   file with the admin's sudo password (12+ chars). Default: a random one is generated
-  --admin-key-file F        public key(s) for the admin login. Default: the keys in /root/.ssh/authorized_keys
+  --admin-key "KEY"         the admin's SSH public key (one line: ssh-ed25519 AAAA... comment). Asked when missing;
+                            with --yes the default is the keys in /root/.ssh/authorized_keys
+  --admin-key-file F        file with the admin's public key(s), instead of --admin-key
   --telegram-file F         optional: file with two lines TG_TOKEN=... and TG_CHAT_ID=... for the panel's bot
   --ssh-port N              the new SSH port (20000-31999). Default: random
+  --awg-port N              UDP port for AmneziaWG (443, or 1024-65535). Asked when missing; default random 40000-59999
   --server-ip IP            this server's public IPv4. Default: detected
   --yes                     no questions: generate the password, continue on a CAUTION pre-flight verdict, reboot
                             when the upgrade needs it (run the same command again afterwards)
-  --force                   continue even on a NO-GO pre-flight verdict
+  --force                   continue even on a NO-GO pre-flight verdict, and (with --yes) close port 22 even when
+                            check-host.net cannot probe the new SSH port from outside
   --skip-preflight          skip the reachability and blocklist checks (the hard preconditions still run)
   --dns-wait MIN            how long to wait for the domain's A record (default 30)
 
@@ -101,10 +105,11 @@ run_step() {
 
 hint() { # the failure playbook of the runbook, per step
   case "$1" in
-    pre-server) say "Hint: needs Debian 13 amd64 (standard or cloud kernel), KVM, its own public IPv4, sshd on port 22 only, nothing on TCP 80/443 or UDP 443. An apt lock FAIL right after first boot: wait 2 minutes and rerun.";;
+    pre-server) say "Hint: needs Debian 13 amd64 (standard or cloud kernel), KVM, its own public IPv4, sshd on port 22 only, nothing on TCP 80/443 or the AmneziaWG UDP port. An apt lock FAIL right after first boot: wait 2 minutes and rerun.";;
     10-web) say "Hint: the domain must resolve to this server (A record, no AAAA) and TCP 80 must be open at the provider. 10-web can be rerun until the certificate exists.";;
-    20-xui) say "Hint: a GitHub API failure (rate limit) clears up by itself: wait and rerun. A CHECKSUM MISMATCH that persists: stop, do not install. '/usr/local/x-ui exists': see the README's recovery notes.";;
-    30-inbound) say "Hint: if the inbound or the client already exists, do not recreate it.";;
+    20-xui) say "Hint: a download failure clears up by itself: wait and rerun (a half-installed 3x-ui is removed and reinstalled). A CHECKSUM MISMATCH that persists: stop, do not install.";;
+    30-inbound) say "Hint: rerun: the database is put back to how it was before the step, so nothing is added twice.";;
+    03-lockdown) say "Hint: 'sshd does not listen' means the 15-minute switch reverted the port change: rerun, the migration starts over.";;
     31-ru-block) say "Hint: 'template is not the expected stock one' means the panel's default routing changed: do not edit by hand.";;
     50-awg-install) say "Hint: a module or DKMS error means the kernel is not supported. Report 'uname -r' and 'dkms status'.";;
     51-awg-genconf) say "Hint: aborts on an existing config. Before the tunnel has carried a client only: rm /etc/amnezia/amneziawg/awg0.conf /root/awg-client.conf, then rerun.";;
@@ -116,7 +121,9 @@ hint() { # the failure playbook of the runbook, per step
 
 # ---------------------------------------------------------------- SSH proofs (from this host, through the real sshd)
 # A temporary key is added to the admin's authorized_keys, used once over the server's public address and removed.
-# This proves sshd, the account, the key login and the local firewall; check-host.net probes the provider's firewall.
+# This proves sshd, the account and the key login. It does NOT prove any firewall: the kernel routes a connection to the
+# server's own address over lo, which ufw accepts. Only the check-host.net probe (and the user's own test) cross ufw and
+# the provider's firewall.
 TMPK=""
 tmpkey_add() {
   TMPK=$(mktemp -d); ssh-keygen -q -t ed25519 -N '' -C vpn-setup-selftest -f "$TMPK/k"
@@ -165,6 +172,10 @@ print(sum(1 for x in v if isinstance(x, list) and x and isinstance(x[0], dict) a
 wait_ssh_listen() { local i; for i in $(seq 1 20); do ss -tlnH | awk '{print $4}' | grep -Eq ":$1\$" && return 0; sleep 1; done; return 1; }
 
 # ---------------------------------------------------------------- configuration
+# plain public key lines (no options in front)
+KEYRE='^(ssh-(ed25519|rsa)|ecdsa-sha2-[a-z0-9-]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) '
+valid_awg_port() { [[ "$1" =~ ^[0-9]+$ ]] && { [ "$1" = 443 ] || { [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]; }; }; }
+
 detect_ip() {
   local ip; ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')
   printf '%s' "$ip"
@@ -228,15 +239,56 @@ gather_config() {
     ( umask 077; printf '%s\n' "$pw" > "$S/secrets/sudo.pass" ); unset pw pw2
   fi
 
-  # admin SSH keys
+  # admin SSH keys: --admin-key, --admin-key-file, asked, or (with --yes) root's current keys
   if [ ! -s "$S/secrets/admin_keys" ]; then
-    local src=${OPT_KEYFILE:-/root/.ssh/authorized_keys}
-    [ -r "$src" ] || die "no SSH public key: $src not found. Pass --admin-key-file with your public key."
+    local src="" k="" nroot=0 typed="$S/secrets/admin_key.typed"
+    [ -r /root/.ssh/authorized_keys ] && nroot=$(grep -cE "$KEYRE" /root/.ssh/authorized_keys)
+    if [ -n "${OPT_KEY:-}" ]; then
+      ( umask 077; printf '%s\n' "$OPT_KEY" > "$typed" ); src=$typed
+    elif [ -n "${OPT_KEYFILE:-}" ]; then src=$OPT_KEYFILE
+    elif interactive; then
+      say "The SSH public key $ADMIN_USER logs in with: one line like 'ssh-ed25519 AAAA... you@laptop'"
+      say "(on your computer: cat ~/.ssh/id_ed25519.pub)."
+      [ "$nroot" -gt 0 ] && say "Leave empty to use the $nroot key(s) root logs in with now (/root/.ssh/authorized_keys)."
+      while :; do
+        ask k "Public key: "
+        if [ -z "$k" ]; then
+          [ "$nroot" -gt 0 ] && { src=/root/.ssh/authorized_keys; break; }
+          say "A key is needed: root has none to reuse."; continue
+        fi
+        if printf '%s\n' "$k" | grep -qE "$KEYRE" && printf '%s\n' "$k" | ssh-keygen -lf - >/dev/null 2>&1; then
+          ( umask 077; printf '%s\n' "$k" > "$typed" ); src=$typed; break
+        fi
+        say "That is not an SSH public key line (the private key is never needed). Try again."
+      done
+    else src=/root/.ssh/authorized_keys
+    fi
+    [ -r "$src" ] || die "no SSH public key: $src not found. Pass --admin-key or --admin-key-file."
     # plain key lines only: cloud images put command="echo Please login as ..." stubs in root's file
-    ( umask 077; grep -E '^(ssh-(ed25519|rsa)|ecdsa-sha2-[a-z0-9-]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) ' "$src" > "$S/secrets/admin_keys" ) \
-      || die "no usable public key in $src (option-prefixed lines are skipped). Pass --admin-key-file."
-    ssh-keygen -lf "$S/secrets/admin_keys" >/dev/null 2>&1 || die "the keys in $src do not parse"
+    ( umask 077; grep -E "$KEYRE" "$src" > "$S/secrets/admin_keys" ) || k=none
+    rm -f "$typed"
+    [ "$k" != none ] || { rm -f "$S/secrets/admin_keys"; die "no usable public key in $([ "$src" = "$typed" ] && echo "the given key" || echo "$src") (option-prefixed lines are skipped). Pass --admin-key or --admin-key-file."; }
+    ssh-keygen -lf "$S/secrets/admin_keys" >/dev/null 2>&1 || { rm -f "$S/secrets/admin_keys"; die "the keys in $src do not parse"; }
   fi
+
+  # AmneziaWG UDP port
+  if [ -n "${OPT_AWG_PORT:-}" ]; then
+    if [ -n "${AWG_PORT:-}" ] && [ "$AWG_PORT" != "$OPT_AWG_PORT" ] && has_done 51-awg-genconf; then die "the AmneziaWG port is already $AWG_PORT (the tunnel config was generated with it)"; fi
+    valid_awg_port "$OPT_AWG_PORT" || die "--awg-port must be 443 or 1024-65535"
+    setvar AWG_PORT "$OPT_AWG_PORT"
+  fi
+  if [ -z "${AWG_PORT:-}" ]; then
+    if has_done 51-awg-genconf; then setvar AWG_PORT 443      # a build started before the port was configurable
+    else
+      local def; def=$(shuf -i 40000-59999 -n 1)
+      if interactive; then
+        say "UDP port for AmneziaWG (443, or 1024-65535). Leave empty for a random one: $def."
+        while :; do ask v "AmneziaWG port: "; v=${v:-$def}; valid_awg_port "$v" && break; say "443 or 1024-65535, please."; done
+        setvar AWG_PORT "$v"
+      else setvar AWG_PORT "$def"; fi
+    fi
+  fi
+  valid_awg_port "$AWG_PORT" || die "bad AmneziaWG port '$AWG_PORT' in $CONF"
 
   # telegram (optional)
   if [ -n "${OPT_TGFILE:-}" ] && ! has_done 41-telegram; then
@@ -259,14 +311,16 @@ show_plan() {
   Server          $SERVER_IP
   Domain          $DOMAIN
   Admin user      $ADMIN_USER (sudo password: $([ "$PW_GENERATED" = yes ] && echo generated || echo yours))
+  Admin key       $(ssh-keygen -lf "$S/secrets/admin_keys" | awk '{print $2, $3}' | paste -sd ';' | sed 's/;/; /g')
   New SSH port    $NEW_SSH_PORT  (port 22 and root login get closed)
+  AmneziaWG       UDP $AWG_PORT
   Telegram bot    $TELEGRAM
 
   DNS at your registrar, now (the build waits for it before the certificate step):
     A    $DOMAIN  ->  $SERVER_IP   (TTL 300)
     CAA  $DOMAIN  ->  0 issue "letsencrypt.org"   (recommended)
     no AAAA record for $DOMAIN; remove parking records
-  Provider firewall / security group, if any: allow tcp $NEW_SSH_PORT, tcp 80, tcp 443, udp 443.
+  Provider firewall / security group, if any: allow tcp $NEW_SSH_PORT, tcp 80, tcp 443, udp $AWG_PORT.
   Keep the provider's web console at hand: it is the way back if SSH ever breaks.
 EOF
   if [ -n "${SSH_CONNECTION:-}" ] && [ -z "${TMUX:-}${STY:-}" ]; then
@@ -276,7 +330,7 @@ EOF
 
 # ---------------------------------------------------------------- phases
 preflight() {
-  run_step pre-server 'RESULT: preconditions met' "$SERVER_IP"
+  run_step pre-server 'RESULT: preconditions met' "$SERVER_IP" "$AWG_PORT"
   if [ "${SKIP_PREFLIGHT:-0}" = 1 ] || has_done preflight-verdict; then return 0; fi
   if ! has_done reach; then
     hdr "reach (40 popular services, fetched from this server)"
@@ -354,27 +408,42 @@ phase_user() {
 }
 
 phase_ssh() {
-  local P=$NEW_SSH_PORT
+  local P=$NEW_SSH_PORT c n t
+  # The 15-minute switch of 02 may have reverted the port change after it was proven (03 not yet run, or stopped by it):
+  # start the migration over instead of failing at 03 on every rerun.
+  if has_done ssh-port-proven && ! has_done 03-lockdown && ! ss -tlnH | awk '{print $4}' | grep -Eq ":$SSH_PORT\$"; then
+    warn "sshd no longer listens on $SSH_PORT (the 15-minute switch reverted it): proving the new port again"
+    sed -i -e '/^02-ssh-fw$/d' -e '/^ssh-port-proven$/d' "$DONE"; setvar SSH_PORT 22
+  fi
   if ! has_done ssh-port-proven; then
+    # 02 is safe to rerun and re-arms the switch: rerun it until the port is proven, so a run that stopped here (and was
+    # perhaps reverted since) never resumes against a port sshd no longer serves
+    sed -i '/^02-ssh-fw$/d' "$DONE"
     run_step 02-ssh-fw '02-ssh-fw OK' "$P"
     wait_ssh_listen "$P" || die "sshd does not listen on $P"
     hdr "Prove the new SSH port $P before port 22 is closed (a 15-minute dead-man's switch is armed)"
     if ! prove_login "$P" "new-port"; then
       say "The 02 change undoes itself within 15 minutes (sshd returns to port 22 with root login)."
-      sed -i '/^02-ssh-fw$/d' "$DONE"; die "the new SSH port does not accept the admin login"
+      die "the new SSH port does not accept the admin login"
     fi
-    say "  probing TCP $P from check-host.net nodes (the provider's firewall)..."
-    read -r c n < <(ext_tcp "$P")
+    say "  probing TCP $P from check-host.net nodes (ufw and the provider's firewall)..."
+    for t in 1 2 3; do
+      read -r c n < <(ext_tcp "$P")
+      [ "$n" -gt 0 ] && break
+      [ "$t" -lt 3 ] && { say "  no answer from check-host.net, trying again in 30 s"; sleep 30; }
+    done
     if [ "$n" -gt 0 ] && [ "$c" = 0 ]; then
-      sed -i '/^02-ssh-fw$/d' "$DONE"
       die "TCP $P is not reachable from outside (0 of $n probe nodes): open it in the provider's firewall, wait 15 minutes for the automatic revert, then rerun."
-    elif [ "$n" = 0 ]; then warn "check-host.net gave no answer: the provider-side firewall could not be checked"
+    elif [ "$n" = 0 ]; then
+      if interactive; then warn "check-host.net gave no answer: your own login test below is the only outside proof"
+      elif [ "${FORCE:-0}" = 1 ]; then warn "check-host.net gave no answer: closing port 22 anyway because of --force"
+      else die "check-host.net gave no answer, so nothing proved TCP $P from outside and port 22 stays open. The change reverts itself within 15 minutes; rerun later, rerun without --yes to test the login yourself, or add --force."; fi
     else say "  PASS TCP $P reachable from outside ($c of $n nodes)"; fi
     if interactive; then
       say ""
       say "${B}Test it yourself now${N}, from your computer, in a NEW terminal (keep this session open):"
       say "    ssh -p $P $ADMIN_USER@$SERVER_IP"
-      confirm "Did that login work?" || { sed -i '/^02-ssh-fw$/d' "$DONE"; die "stopped before closing port 22. The SSH change undoes itself within 15 minutes; rerun after fixing the cause."; }
+      confirm "Did that login work?" || { die "stopped before closing port 22. The SSH change undoes itself within 15 minutes; rerun after fixing the cause."; }
     fi
     setvar SSH_PORT "$P"; mark_done ssh-port-proven
   fi
@@ -408,9 +477,24 @@ phase_dns() {
   die "DNS for $DOMAIN does not point at $SERVER_IP (or has an AAAA record). Fix it at the registrar, then rerun."
 }
 
+xui_reset() { # remove a 3x-ui left by an interrupted 20-xui, so the step can start over (no client has used it yet)
+  has_done 20-xui && return 0
+  [ -e /usr/local/x-ui ] || [ -e /etc/x-ui ] || return 0
+  has_done 30-inbound && die "3x-ui is half installed but 30-inbound is done: not removing it"
+  if [ -s /etc/x-ui/x-ui.db ] && [ "$(sqlite3 /etc/x-ui/x-ui.db 'select count(*) from inbounds' 2>/dev/null || echo 0)" != 0 ]; then
+    die "3x-ui from an interrupted 20-xui already has inbounds: not removing it. Check /etc/x-ui by hand."
+  fi
+  warn "removing the 3x-ui left by an interrupted 20-xui (it has no inbound yet), then installing it again"
+  systemctl disable --now x-ui >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/x-ui.service /usr/bin/x-ui; systemctl daemon-reload
+  rm -rf /usr/local/x-ui /etc/x-ui
+  # 20-xui puts the decoy vhost back from its own backup before patching it
+}
+
 phase_vpn() {
   ( umask 077; body_decoy_tgz | base64 -d > "$S/decoy.tgz" ) || die "cannot unpack the embedded decoy site"
   run_step 10-web '10-web OK' "$DOMAIN" "$S/decoy.tgz"
+  xui_reset
   run_step 20-xui '20-xui OK' "$DOMAIN" "$SSH_PORT"
   run_step 30-inbound '30-inbound OK' "$DOMAIN" "$SSH_PORT"
   run_step 40-backup '40-backup OK'
@@ -421,9 +505,9 @@ wan_if() { ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == 
 
 phase_awg() {
   run_step 50-awg-install 'amneziawg-tools v3\.1\.[0-9]'
-  run_step 51-awg-genconf 'UDP port: 443' "$SERVER_IP"
+  run_step 51-awg-genconf "UDP port: $AWG_PORT\$" "$SERVER_IP" "$AWG_PORT"
   local WAN; WAN=$(wan_if); [ -n "$WAN" ] || die "no WAN interface found"
-  run_step 52-awg-block 'awg-block: loaded table inet awg' awg0 "$WAN" 10.89.37.0/24 443
+  run_step 52-awg-block 'awg-block: loaded table inet awg' awg0 "$WAN" 10.89.37.0/24 "$AWG_PORT"
   run_step 53-awg-firewall 'ufw rules mentioning amneziawg: 2' "$SERVER_IP"
   run_step 54-awg-start 'listen-port as configured: yes'
   run_step 55-awg-selftest 'result: [0-9]+ passed, 0 failed' "$SERVER_IP"
@@ -481,6 +565,7 @@ report() {
   cat <<EOF
   Server        $SERVER_IP  ($DOMAIN, certificate until $cert)
   SSH           ssh -p $SSH_PORT $ADMIN_USER@$SERVER_IP      (root login and port 22 are closed)
+  AmneziaWG     UDP $AWG_PORT
   Sudo password $([ "$PW_GENERATED" = yes ] && echo "generated: $O/sudo.pass" || echo "the one you typed")
   Telegram bot  $TELEGRAM
 
@@ -556,6 +641,8 @@ main() {
       --admin-user) OPT_ADMIN=${2:?}; shift 2;;
       --admin-password-file) OPT_PWFILE=${2:?}; shift 2;;
       --admin-key-file) OPT_KEYFILE=${2:?}; shift 2;;
+      --admin-key) OPT_KEY=${2:?}; shift 2;;
+      --awg-port) OPT_AWG_PORT=${2:?}; shift 2;;
       --telegram-file) OPT_TGFILE=${2:?}; shift 2;;
       --ssh-port) OPT_PORT=${2:?}; shift 2;;
       --server-ip) OPT_IP=${2:?}; shift 2;;
@@ -932,21 +1019,24 @@ __VPN_STEP_EOF__
 body_20_xui() { cat <<'__VPN_STEP_EOF__'
 #!/usr/bin/env bash
 # As root through sudo. Usage: bash 20-xui.sh <DOMAIN> <SSH_PORT>
-# 3x-ui v3.8.5 from the official release (three checksum sources), loopback-only panel and subscription server with random
-# ports and paths, the systemd service, and the subscription proxy block inside the decoy vhost. Secrets go to
+# 3x-ui v3.8.5 from the official release (sha256 pinned here, cross-checked with the release's own checksums), loopback-only
+# panel and subscription server with random ports and paths, the systemd service, and the subscription proxy block inside the decoy vhost. Secrets go to
 # /etc/x-ui/panel-credentials.env (root 600); nothing secret is printed.
 set -euo pipefail
 DOMAIN=${1:?DOMAIN}; SSH_PORT=${2:?SSH_PORT}
 VER=v3.8.5
+# Pinned: the release's own checksums (asset digest, .sha256 file) come from the same place as the tarball, so a tampered
+# release would pass them. Moving to another version: update VER and this value together, from a download you checked.
+PIN_SHA256=6a85c110a04a727613c933c54ae602b8d37dab8876c6e20a6d46623010dd9d3c
 GH_DIGEST=$(curl -fsS --retry 3 --connect-timeout 15 https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/$VER \
   | python3 -c 'import sys, json; d = json.load(sys.stdin); print([a["digest"] for a in d["assets"] if a["name"] == "x-ui-linux-amd64.tar.gz"][0].split(":", 1)[-1])') || GH_DIGEST=
-[ ${#GH_DIGEST} -eq 64 ] || { echo "ABORT: no sha256 digest from the GitHub API"; exit 1; }
+[ ${#GH_DIGEST} -eq 64 ] || { echo "note: no digest from the GitHub API (rate limit?): checking the pinned and the .sha256 values"; GH_DIGEST=; }
 BASE=https://github.com/MHSanaei/3x-ui/releases/download/$VER
 D=/root/xui-dl; rm -rf $D; install -d -m 700 $D; cd $D
 curl -fLsS --retry 3 --connect-timeout 15 -o x-ui.tgz $BASE/x-ui-linux-amd64.tar.gz
 curl -fLsS --retry 3 --connect-timeout 15 -o x-ui.tgz.sha256 $BASE/x-ui-linux-amd64.tar.gz.sha256
 file_sum=$(awk 'NR==1{print $1}' x-ui.tgz.sha256); actual=$(sha256sum x-ui.tgz | awk '{print $1}')
-[ "$actual" = "$file_sum" ] && [ "$actual" = "$GH_DIGEST" ] && echo CHECKSUMS MATCH || { echo CHECKSUM MISMATCH; exit 1; }
+[ "$actual" = "$PIN_SHA256" ] && [ "$actual" = "$file_sum" ] && [ "$actual" = "${GH_DIGEST:-$actual}" ] && echo CHECKSUMS MATCH || { echo CHECKSUM MISMATCH; exit 1; }
 [ "$(tar tzf x-ui.tgz | grep -cE '^/|(^|/)\.\./' || true)" = 0 ] || { echo "ABORT: the tarball has absolute or .. paths"; exit 1; }
 
 test ! -e /usr/local/x-ui || { echo "/usr/local/x-ui exists, stop"; exit 1; }
@@ -1062,7 +1152,23 @@ trap 'rm -f /tmp/inbound.json /tmp/client.json /tmp/body' EXIT
 DOMAIN=${1:?DOMAIN}; SSH_PORT=${2:?SSH_PORT}
 . /etc/x-ui/panel-credentials.env
 X=/usr/local/x-ui
-for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$PANEL_PORT/$PANEL_PATH/" && break; sleep 1; done
+wait_panel() { for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$PANEL_PORT/$PANEL_PATH/" && break; sleep 1; done; }
+wait_panel
+# Resumable: the database is snapshotted before the first change. A rerun after a partial run (inbound added, then a
+# failure) puts the snapshot back, so nothing is added twice. The snapshot is removed when this step succeeds.
+SNAP=/etc/x-ui/x-ui.db.pre-inbound
+if [ -s "$SNAP" ]; then
+  echo "a partial earlier run left changes: restoring the database from before it"
+  systemctl stop x-ui
+  rm -f /etc/x-ui/x-ui.db-wal /etc/x-ui/x-ui.db-shm
+  install -m 600 -o root -g root "$SNAP" /etc/x-ui/x-ui.db
+  sed -i '/^SUB_ID=/d' /etc/x-ui/panel-credentials.env
+  systemctl start x-ui
+  wait_panel
+else
+  [ "$(sqlite3 /etc/x-ui/x-ui.db 'select count(*) from inbounds')" = 0 ] || { echo "ABORT: inbounds exist but no snapshot from an earlier run: not touching them"; exit 1; }
+  sqlite3 /etc/x-ui/x-ui.db ".backup '$SNAP.tmp'"; chmod 600 "$SNAP.tmp"; mv "$SNAP.tmp" "$SNAP"
+fi
 TOKEN=$($X/x-ui setting -getApiToken 2>/dev/null | grep -Eo 'apiToken: .+' | awk '{print $2}')
 B="http://127.0.0.1:$PANEL_PORT/$PANEL_PATH"
 auth="Authorization: Bearer $TOKEN"
@@ -1126,6 +1232,7 @@ curl -sk --resolve $DOMAIN:443:127.0.0.1 -X POST -d '{}' -w ' %{http_code}\n' ht
 
 sqlite3 /etc/x-ui/x-ui.db "delete from api_tokens"; sqlite3 /etc/x-ui/x-ui.db "select count(*) from api_tokens"   # 0
 [ "$(sqlite3 /etc/x-ui/x-ui.db "select count(*) from api_tokens")" = 0 ] || { echo "FAIL: API tokens remain"; exit 1; }
+rm -f "$SNAP"
 echo "30-inbound OK"
 __VPN_STEP_EOF__
 }
@@ -1385,7 +1492,7 @@ __VPN_STEP_EOF__
 
 body_51_awg_genconf() { cat <<'__VPN_STEP_EOF__'
 #!/usr/bin/env bash
-# As root through sudo. Usage: bash 51-awg-genconf.sh <SERVER_IP> [<AWG_PORT, default 443>]
+# As root through sudo. Usage: bash 51-awg-genconf.sh <SERVER_IP> [<AWG_PORT, default 443>]   (vpn-setup passes the configured port)
 # Keys, random AmneziaWG 3.1 obfuscation parameters, the server config and ONE shared client config. Opens no port, starts
 # nothing, prints no secret (keys and parameters go to files, mode 600). Before anything is written, the parameters are applied to a
 # throwaway interface and read back, so a rejected or silently ignored key stops the run. Refuses to overwrite an existing server
@@ -1525,7 +1632,7 @@ __VPN_STEP_EOF__
 
 body_52_awg_block() { cat <<'__VPN_STEP_EOF__'
 #!/usr/bin/env bash
-# As root through sudo. Usage: bash 52-awg-block.sh <AWG_IF> <WAN_IF> <AWG_SUBNET> <AWG_PORT>      (awg0 <nic> 10.89.37.0/24 443)
+# As root through sudo. Usage: bash 52-awg-block.sh <AWG_IF> <WAN_IF> <AWG_SUBNET> <AWG_PORT>      (awg0 <nic> 10.89.37.0/24 <port>)
 # The Russian-destination and private-range block plus NAT for the tunnel, as an own nftables table `inet awg`; installs
 # /usr/local/sbin/awg-block, its units and the fail-closed drop-in for awg-quick, then loads the table. Opens no port, touches no
 # ufw rule. Re-running is safe: it rewrites the files and reloads the table atomically.
@@ -1744,7 +1851,7 @@ __VPN_STEP_EOF__
 body_53_awg_firewall() { cat <<'__VPN_STEP_EOF__'
 #!/usr/bin/env bash
 # As root through sudo. Usage: bash 53-awg-firewall.sh <SERVER_IP>
-# IPv4 forwarding and the two ufw rules for the tunnel (UDP/443 to <SERVER_IP>, IPv4 only; the route rule limited to the tunnel
+# IPv4 forwarding and the two ufw rules for the tunnel (UDP/<AWG_PORT> to <SERVER_IP>, IPv4 only; the route rule limited to the tunnel
 # subnet, else ufw also adds an IPv6 forward rule). Only ADDS allow rules. Reads names and port from /etc/awg/awg.env.
 set -eu
 SERVER_IP=${1:?usage: bash 53-awg-firewall.sh <SERVER_IP>}
@@ -1774,7 +1881,7 @@ __VPN_STEP_EOF__
 body_54_awg_start() { cat <<'__VPN_STEP_EOF__'
 #!/usr/bin/env bash
 # As root through sudo. Usage: bash 54-awg-start.sh
-# Starts the tunnel and enables it at boot. From here UDP/443 answers valid peers. Prints no key and no obfuscation parameter.
+# Starts the tunnel and enables it at boot. From here UDP/<AWG_PORT> answers valid peers. Prints no key and no obfuscation parameter.
 set -u
 . /etc/awg/awg.env
 U="awg-quick@$AWG_IF"
@@ -1911,6 +2018,7 @@ body_90_verify() { cat <<'__VPN_STEP_EOF__'
 set -u
 SSH_PORT="${1:?usage: $0 <SSH_PORT> <SERVER_IP> [final]}"; SERVER_IP="${2:?SERVER_IP}"; FINAL="${3:-}"
 EXTRA="80 443"
+AWG_PORT=443; [ -r /etc/awg/awg.env ] && AWG_PORT=$(awk -F= '$1 == "AWG_PORT" {print $2}' /etc/awg/awg.env)
 fail=0
 ok()   { printf 'PASS  %s\n' "$1"; }
 bad()  { printf 'FAIL  %s\n' "$1"; fail=1; }
@@ -1937,7 +2045,7 @@ unexpected=""
 for p in $listen; do case " $SSH_PORT $EXTRA " in *" $p "*) ;; *) unexpected="$unexpected $p";; esac; done
 [ -z "$unexpected" ] && ok "only expected TCP ports listen on non-loopback addresses ($(echo $listen))" || bad "unexpected listening TCP ports:$unexpected"
 udp="$(ss -ulnpH | awk '$4 !~ /^(127\.|\[::1\])/ && $0 !~ /xray/ {n=split($4,a,":"); if (a[n] != 68 && a[n] != 546) print a[n]}' | sort -un | tr '\n' ' ')"
-[ "${udp% }" = 443 ] && ok "the only UDP listener is 443 (the tunnel; xray's unconnected outbound sockets and the DHCP client are ignored)" || bad "UDP listeners: '${udp% }' (expected 443)"
+[ "${udp% }" = "$AWG_PORT" ] && ok "the only UDP listener is $AWG_PORT (the tunnel; xray's unconnected outbound sockets and the DHCP client are ignored)" || bad "UDP listeners: '${udp% }' (expected $AWG_PORT)"
 
 echo "== ufw"
 u="$(ufw status verbose 2>&1)"
@@ -1946,7 +2054,7 @@ printf '%s\n' "$u" | grep -q 'deny (incoming)' && ok "ufw default deny incoming"
 printf '%s\n' "$u" | grep -Eq "^$SSH_PORT/tcp +ALLOW IN" && ok "ufw allows $SSH_PORT/tcp" || bad "ufw rule for $SSH_PORT/tcp missing"
 for p in $EXTRA; do printf '%s\n' "$u" | grep -Eq "^$p/tcp +ALLOW IN" && ok "ufw allows $p/tcp" || bad "ufw rule for $p/tcp missing"; done
 printf '%s\n' "$u" | grep -Eq '^22/tcp' && bad "ufw still has a rule for 22/tcp" || ok "no ufw rule for 22/tcp"
-printf '%s\n' "$u" | grep -Eq "^$SERVER_IP 443/udp +ALLOW IN" && ok "ufw allows 443/udp to $SERVER_IP (IPv4 only)" || bad "ufw rule for 443/udp missing"
+printf '%s\n' "$u" | grep -Eq "^$SERVER_IP $AWG_PORT/udp +ALLOW IN" && ok "ufw allows $AWG_PORT/udp to $SERVER_IP (IPv4 only)" || bad "ufw rule for $AWG_PORT/udp missing"
 printf '%s\n' "$u" | grep -Eq 'ALLOW FWD +10\.89\.37\.0/24 on awg0' && ok "ufw forwards the tunnel subnet" || bad "ufw route rule for the tunnel missing"
 printf '%s\n' "$u" | grep -E 'ALLOW FWD' | grep -q '(v6)' && bad "ufw has an IPv6 forward rule" || ok "no IPv6 forward rule"
 n=$(ufw status | grep -c ALLOW)
@@ -2052,7 +2160,7 @@ if [ ! -r /etc/awg/awg.env ]; then bad "/etc/awg/awg.env missing: AmneziaWG not 
 UNIT="awg-quick@$AWG_IF"
 check "$UNIT enabled at boot" systemctl is-enabled --quiet "$UNIT"
 check "$UNIT active" systemctl is-active --quiet "$UNIT"
-[ "$(awg show "$AWG_IF" listen-port 2>/dev/null)" = "$AWG_PORT" ] && [ "$AWG_PORT" = 443 ] && ok "the tunnel listens on UDP/443" || bad "tunnel listen port is not 443"
+[ "$(awg show "$AWG_IF" listen-port 2>/dev/null)" = "$AWG_PORT" ] && ok "the tunnel listens on UDP/$AWG_PORT" || bad "tunnel listen port is not $AWG_PORT"
 [ "$(awg show "$AWG_IF" peers 2>/dev/null | wc -l)" = 1 ] && ok "exactly one peer (the shared client)" || bad "peer count is not 1 (a self-test peer left behind?)"
 modinfo -F version amneziawg 2>/dev/null | grep -q '^3\.1\.' && ok "kernel module is AmneziaWG 3.1 ($(modinfo -F version amneziawg))" || bad "kernel module is not 3.1"
 awg --version 2>&1 | grep -q 'v3\.1\.' && ok "tools are AmneziaWG 3.1" || bad "tools are not 3.1"
@@ -2290,10 +2398,10 @@ __VPN_STEP_EOF__
 body_pre_server() { cat <<'__VPN_STEP_EOF__'
 #!/usr/bin/env bash
 # Facts and hard preconditions of the VPS, as root, before anything is built. Only refreshes apt lists, installs
-# curl + ca-certificates and writes /etc/apt/apt.conf.d/80-lock-timeout. Usage: bash pre-server.sh <SERVER_IP>        (exit status 1 = a precondition failed)
+# curl + ca-certificates and writes /etc/apt/apt.conf.d/80-lock-timeout. Usage: bash pre-server.sh <SERVER_IP> [<AWG_PORT, default 443>]        (exit status 1 = a precondition failed)
 set -u
 export DEBIAN_FRONTEND=noninteractive
-IP=${1:?SERVER_IP}
+IP=${1:?SERVER_IP}; AWG_PORT=${2:-443}
 fail=0
 ok()   { echo "OK    $*"; }
 bad()  { echo "FAIL  $*"; fail=1; }
@@ -2315,7 +2423,7 @@ ram=$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo); cpu=$(nproc); disk
 [ "$disk" -ge 5 ] && ok "free disk ${disk} GB" || bad "free disk ${disk} GB (5 GB minimum)"
 ip route | grep -qE '^10\.89\.37\.' && bad "10.89.37.0/24 is already routed here (tunnel subnet clash)" || ok "tunnel subnet 10.89.37.0/24 is free"
 for p in 80 443; do ss -tlnH | awk '{print $4}' | grep -Eq "(^|:)$p\$" && bad "TCP $p is already in use" || ok "TCP $p is free"; done
-ss -ulnH | awk '{print $4}' | grep -Eq '(^|:)443$' && bad "UDP 443 is already in use" || ok "UDP 443 is free"
+ss -ulnH | awk '{print $4}' | grep -Eq "(^|:)$AWG_PORT\$" && bad "UDP $AWG_PORT (AmneziaWG) is already in use" || ok "UDP $AWG_PORT (AmneziaWG) is free"
 { command -v nginx || command -v docker || [ -e /usr/local/x-ui ]; } >/dev/null 2>&1 && bad "the VPS is not empty (nginx, docker or x-ui present)" || ok "no nginx, docker or x-ui"
 [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && ok "clock synchronized" || warn "clock not synchronized (Reality needs a correct clock)"
 ip -6 addr show scope global | grep -q inet6 && echo "INFO  global IPv6 address present (stays unused by the tunnel)" || echo "INFO  no global IPv6"

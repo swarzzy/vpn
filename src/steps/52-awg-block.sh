@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# As root through sudo. Usage: bash 52-awg-block.sh <AWG_IF> <WAN_IF> <AWG_SUBNET> <AWG_PORT>      (awg0 <nic> 10.89.37.0/24 443)
+# As root through sudo. Usage: bash 52-awg-block.sh <AWG_IF> <WAN_IF> <AWG_SUBNET> <AWG_PORT>      (awg0 <nic> 10.89.37.0/24 <port>)
 # The Russian-destination and private-range block plus NAT for the tunnel, as an own nftables table `inet awg`; installs
 # /usr/local/sbin/awg-block, its units and the fail-closed drop-in for awg-quick, then loads the table. Opens no port, touches no
 # ufw rule. Re-running is safe: it rewrites the files and reloads the table atomically.

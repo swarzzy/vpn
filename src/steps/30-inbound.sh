@@ -8,7 +8,23 @@ trap 'rm -f /tmp/inbound.json /tmp/client.json /tmp/body' EXIT
 DOMAIN=${1:?DOMAIN}; SSH_PORT=${2:?SSH_PORT}
 . /etc/x-ui/panel-credentials.env
 X=/usr/local/x-ui
-for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$PANEL_PORT/$PANEL_PATH/" && break; sleep 1; done
+wait_panel() { for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$PANEL_PORT/$PANEL_PATH/" && break; sleep 1; done; }
+wait_panel
+# Resumable: the database is snapshotted before the first change. A rerun after a partial run (inbound added, then a
+# failure) puts the snapshot back, so nothing is added twice. The snapshot is removed when this step succeeds.
+SNAP=/etc/x-ui/x-ui.db.pre-inbound
+if [ -s "$SNAP" ]; then
+  echo "a partial earlier run left changes: restoring the database from before it"
+  systemctl stop x-ui
+  rm -f /etc/x-ui/x-ui.db-wal /etc/x-ui/x-ui.db-shm
+  install -m 600 -o root -g root "$SNAP" /etc/x-ui/x-ui.db
+  sed -i '/^SUB_ID=/d' /etc/x-ui/panel-credentials.env
+  systemctl start x-ui
+  wait_panel
+else
+  [ "$(sqlite3 /etc/x-ui/x-ui.db 'select count(*) from inbounds')" = 0 ] || { echo "ABORT: inbounds exist but no snapshot from an earlier run: not touching them"; exit 1; }
+  sqlite3 /etc/x-ui/x-ui.db ".backup '$SNAP.tmp'"; chmod 600 "$SNAP.tmp"; mv "$SNAP.tmp" "$SNAP"
+fi
 TOKEN=$($X/x-ui setting -getApiToken 2>/dev/null | grep -Eo 'apiToken: .+' | awk '{print $2}')
 B="http://127.0.0.1:$PANEL_PORT/$PANEL_PATH"
 auth="Authorization: Bearer $TOKEN"
@@ -72,4 +88,5 @@ curl -sk --resolve $DOMAIN:443:127.0.0.1 -X POST -d '{}' -w ' %{http_code}\n' ht
 
 sqlite3 /etc/x-ui/x-ui.db "delete from api_tokens"; sqlite3 /etc/x-ui/x-ui.db "select count(*) from api_tokens"   # 0
 [ "$(sqlite3 /etc/x-ui/x-ui.db "select count(*) from api_tokens")" = 0 ] || { echo "FAIL: API tokens remain"; exit 1; }
+rm -f "$SNAP"
 echo "30-inbound OK"
